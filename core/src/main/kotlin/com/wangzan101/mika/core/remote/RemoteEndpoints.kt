@@ -48,7 +48,7 @@ class RemoteEndpoints(
     /** 凭访问令牌连进来的 AI 记在这(让 AI 用 Mika 页列出来);为 null 时不记。 */
     private val tokenClients: TokenClients? = null,
     private val access: () -> OriginCapabilitySet = { OriginAccessPolicy.DEFAULTS.getValue(AccessOrigin.ExternalMcp) },
-    /** Arif Mika Direct Control:每次请求现取,开关关着时给 null,direct_*/phone_* 工具就都不出现。 */
+    /** Arif Mika Direct Control:每次请求现取,开关关着时给 null,direct dan phone 工具就都不出现。 */
     private val direct: () -> DirectPort? = { null },
 ) {
     private val companionApi = companion?.let(::CompanionApi)

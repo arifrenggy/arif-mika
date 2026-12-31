@@ -73,7 +73,7 @@ class McpRuntime(
     val tokenClients = com.wangzan101.mika.core.remote.TokenClients(
         load = { File(context.filesDir, TOKEN_CLIENTS_FILE).takeIf { it.isFile }?.readText() },
         save = { text -> com.wangzan101.mika.core.workspace.AtomicFiles.write(File(context.filesDir, TOKEN_CLIENTS_FILE), text.toByteArray(), durable = false) })
-    /** Arif Mika Direct Control:开关(默认关)与直控会话;开着时 MCP 多出 direct_*/phone_* 工具。 */
+    /** Arif Mika Direct Control:开关(默认关)与直控会话;开着时 MCP 多出 direct dan phone 工具。 */
     val directSettings = com.wangzan101.mika.settings.DirectControlSettings(File(context.filesDir, "settings"))
     val directControl = com.wangzan101.mika.direct.DirectControlManager(context, directSettings)
 
