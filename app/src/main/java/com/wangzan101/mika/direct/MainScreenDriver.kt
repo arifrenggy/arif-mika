@@ -60,7 +60,11 @@ class MainScreenDriver(private val app: MikaApp) {
     private var indicator: OverlayWindow? = null
     private var lastElements: List<com.wangzan101.mika.core.screen.uistate.UiElement> = emptyList()
 
-    private val metrics: DisplayMetrics get() = app.resources.displayMetrics
+    private val metrics: DisplayMetrics
+        get() = DisplayMetrics().also {
+            @Suppress("DEPRECATION")
+            app.getSystemService(android.view.WindowManager::class.java).defaultDisplay.getRealMetrics(it)
+        }
     private val width: Int get() = metrics.widthPixels
     private val height: Int get() = metrics.heightPixels
 
