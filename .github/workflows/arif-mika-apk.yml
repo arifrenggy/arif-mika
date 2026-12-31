@@ -58,7 +58,7 @@ jobs:
             echo "Signing secret belum diatur" >&2
             exit 1
           fi
-          mkdir -p dist/arif-mika
+          mkdir -p dist/arm64-v8a dist/universal
           ks="$RUNNER_TEMP/arif-mika.p12"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
           apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -67,7 +67,7 @@ jobs:
           ls -la "$src_dir"
           for abi in arm64-v8a universal; do
             unsigned="$src_dir/app-${abi}-release-unsigned.apk"
-            signed="dist/arif-mika/ArifMika-${abi}-${GITHUB_SHA::7}.apk"
+            signed="dist/${abi}/ArifMika-${abi}-${GITHUB_SHA::7}.apk"
             "$apksigner" sign --ks "$ks" --ks-type PKCS12 \
               --ks-pass env:KEYSTORE_PASSWORD \
               --ks-key-alias arif-mika --key-pass env:KEYSTORE_PASSWORD \
@@ -76,17 +76,29 @@ jobs:
             "$aapt2" dump badging "$signed" | head -5
           done
           rm -f "$ks"
-          (cd dist/arif-mika && sha256sum *.apk > SHA256SUMS.txt)
+          for abi in arm64-v8a universal; do
+            (cd "dist/${abi}" && sha256sum *.apk > SHA256SUMS.txt)
+          done
+          ls -lh dist/arm64-v8a dist/universal
           {
             printf '%s\n' '## Arif Mika APK'
-            printf '%s\n' 'Download artifact Arif-Mika di bawah, unzip, install APK arm64-v8a.'
+            printf '%s\n' 'Untuk HP Arif (Redmi 12C): download artifact Arif-Mika-arm64-v8a saja, unzip, install APK di dalamnya.'
+            printf '%s\n' 'Artifact universal hanya cadangan untuk perangkat lain, tidak perlu didownload.'
             printf '%s\n' 'Package: com.arifrenggy.mika. Install berdampingan dengan Mika upstream.'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload Arif Mika APK
+      - name: Upload Arif Mika APK (arm64-v8a saja)
         uses: actions/upload-artifact@v7
         with:
-          name: Arif-Mika-${{ github.sha }}
-          path: dist/arif-mika/
+          name: Arif-Mika-arm64-v8a-${{ github.sha }}
+          path: dist/arm64-v8a/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+      - name: Upload Arif Mika APK (universal, cadangan)
+        uses: actions/upload-artifact@v7
+        with:
+          name: Arif-Mika-universal-${{ github.sha }}
+          path: dist/universal/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
