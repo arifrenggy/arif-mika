@@ -1,0 +1,305 @@
+package com.wangzan101.mika.direct
+
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.util.DisplayMetrics
+import android.view.Display
+import com.wangzan101.mika.MikaApp
+import com.wangzan101.mika.cap.phone.DeviceKeys
+import com.wangzan101.mika.cap.phone.PhoneServices
+import com.wangzan101.mika.cap.phone.a11y.AndroidScreen
+import com.wangzan101.mika.cap.phone.a11y.AppCopyReader
+import com.wangzan101.mika.cap.phone.a11y.CalendarBulkWriter
+import com.wangzan101.mika.cap.phone.a11y.LazyPhoneScreen
+import com.wangzan101.mika.cap.phone.a11y.PhoneUnavailable
+import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
+import com.wangzan101.mika.cap.phone.a11y.launchableApps
+import com.wangzan101.mika.cap.phone.display.AgentDisplay
+import com.wangzan101.mika.cap.phone.display.LazyAgentDisplay
+import com.wangzan101.mika.cap.phone.shell.ShellBinding
+import com.wangzan101.mika.core.action.ActionExecutor
+import com.wangzan101.mika.core.action.ActionOutcome
+import com.wangzan101.mika.core.action.ActionRecorder
+import com.wangzan101.mika.core.action.Origin
+import com.wangzan101.mika.core.assembly.toolDispatcher
+import com.wangzan101.mika.core.cap.phone.AppPacePlan
+import com.wangzan101.mika.core.cap.phone.PHONE
+import com.wangzan101.mika.core.device.shell.AccessibilityRepair
+import com.wangzan101.mika.core.model.Part
+import com.wangzan101.mika.core.remote.DirectPort
+import com.wangzan101.mika.core.remote.DirectResult
+import com.wangzan101.mika.core.remote.RemoteToolError
+import com.wangzan101.mika.core.run.Attendance
+import com.wangzan101.mika.core.run.RunId
+import com.wangzan101.mika.core.run.RunOrigin
+import com.wangzan101.mika.core.run.RunProvenance
+import com.wangzan101.mika.core.run.RunSpec
+import com.wangzan101.mika.core.run.record.RunSink
+import com.wangzan101.mika.core.safety.guard.OperationGuards
+import com.wangzan101.mika.core.screen.uistate.AppAccessScreenPort
+import com.wangzan101.mika.diag.MikaLog
+import com.wangzan101.mika.settings.DirectControlSettings
+import com.wangzan101.mika.settings.FeatureFlags
+import com.wangzan101.mika.settings.Prerequisites
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Arif Mika Direct Control session (fork addition).
+ *
+ * One session at a time: it holds the phone seat (refusing to open while a Mika agent
+ * task is using a display), a background virtual display, and a [toolDispatcher]
+ * restricted to the phone capability, executed through [ActionExecutor] with
+ * [Origin.McpTool] — the same guards, confirmation gate and forbidden-apps list a
+ * Mika task gets, but no internal model. Risky steps are blocked by the gate
+ * (confirmation_required) and can never be approved from MCP.
+ *
+ * The session closes itself after [IDLE_TIMEOUT_MS] without a tool call, releasing
+ * the display and the shell binding.
+ */
+class DirectControlManager(
+    context: Context,
+    private val settings: DirectControlSettings,
+) : DirectPort {
+
+    private val app = context.applicationContext as MikaApp
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lock = Mutex()
+    private val step = AtomicInteger(0)
+
+    private class Session(
+        val executor: ActionExecutor,
+        val display: LazyAgentDisplay,
+        val shellBinding: ShellBinding,
+        val openedAt: Long,
+    ) {
+        @Volatile var lastUsedAt: Long = openedAt
+    }
+
+    @Volatile private var session: Session? = null
+    private var idleJob: Job? = null
+
+    override val enabled: Boolean get() = settings.enabled.value
+
+    override fun status(): JsonObject = buildJsonObject {
+        put("ok", true)
+        put("direct_control_enabled", enabled)
+        put("session_open", session != null)
+        session?.let {
+            put("display_id", it.display.current?.displayId ?: -1)
+            put("idle_timeout_ms", IDLE_TIMEOUT_MS)
+            put("last_used_ms_ago", System.currentTimeMillis() - it.lastUsedAt)
+        }
+    }
+
+    override suspend fun open(): JsonObject {
+        if (!enabled) throw RemoteToolError("Direct Control is off on the phone. Ask the user to enable it in Arif Mika settings (Connect AI).")
+        lock.withLock {
+            session?.let { it.lastUsedAt = System.currentTimeMillis(); return statusLocked(reused = true) }
+            // One seat: never share the phone with a running Mika agent task.
+            if (app.taskState.runs.value.any { it.displayId.value >= 0 }) {
+                throw RemoteToolError("A Mika agent task is using the phone display right now. Wait for it to finish, then call direct_open again.")
+            }
+            session = buildSession()
+            scheduleIdleClose()
+            MikaLog.i(TAG, "direct session opened")
+            return statusLocked(reused = false)
+        }
+    }
+
+    override suspend fun close(): JsonObject {
+        lock.withLock { closeLocked("closed by client") }
+        return buildJsonObject { put("ok", true); put("session_open", false) }
+    }
+
+    /** Called when the user turns the Direct Control switch off. */
+    fun shutdown() {
+        scope.launch { lock.withLock { closeLocked("switch turned off") } }
+    }
+
+    override suspend fun callTool(name: String, args: JsonObject): DirectResult {
+        if (!enabled) throw RemoteToolError("Direct Control is off on the phone.")
+        val s = lock.withLock {
+            session ?: run {
+                if (app.taskState.runs.value.any { it.displayId.value >= 0 }) {
+                    throw RemoteToolError("A Mika agent task is using the phone display right now. Wait for it to finish, then retry.")
+                }
+                buildSession().also { session = it; scheduleIdleClose() }
+            }
+        }
+        s.lastUsedAt = System.currentTimeMillis()
+        val call = Part.ToolCall("direct-${step.incrementAndGet()}", name, args.toString())
+        val outcome = try {
+            s.executor.run(call, Origin.McpTool(step.get()))
+        } catch (e: PhoneUnavailable) {
+            throw RemoteToolError("phone_unavailable: ${e.hint}")
+        }
+        s.lastUsedAt = System.currentTimeMillis()
+        return when (outcome) {
+            is ActionOutcome.Ran -> DirectResult(
+                outcome.content,
+                outcome.exec.image ?: outcome.exec.frame,
+            )
+            is ActionOutcome.Refused -> DirectResult(buildJsonObject {
+                outcome.content.forEach { (k, v) -> put(k, v) }
+                put("executed", false)
+                put("refusal_code", outcome.code)
+            })
+            is ActionOutcome.Cancelled -> DirectResult(buildJsonObject {
+                put("ok", false); put("error", "cancelled"); put("executed", false)
+            })
+        }
+    }
+
+    private fun statusLocked(reused: Boolean): JsonObject = buildJsonObject {
+        put("ok", true)
+        put("session_open", true)
+        put("reused", reused)
+        put("display_id", session?.display?.current?.displayId ?: -1)
+        put("idle_timeout_ms", IDLE_TIMEOUT_MS)
+        put("note", "Background display session is open. Read with phone_observe, act with phone_tap/phone_run, verify, then direct_close.")
+    }
+
+    private fun scheduleIdleClose() {
+        idleJob?.cancel()
+        idleJob = scope.launch {
+            while (true) {
+                delay(IDLE_CHECK_MS)
+                val s = session ?: return@launch
+                if (System.currentTimeMillis() - s.lastUsedAt >= IDLE_TIMEOUT_MS) {
+                    lock.withLock { if (session === s) closeLocked("idle timeout") }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun closeLocked(reason: String) {
+        val s = session ?: return
+        session = null
+        idleJob?.cancel()
+        idleJob = null
+        runCatching { s.display.current?.release() }
+            .onFailure { MikaLog.w(TAG, "direct display release failed", it) }
+        runCatching { PhoneServices.of(app).sharedShell.release() }
+            .onFailure { MikaLog.w(TAG, "direct shell release failed", it) }
+        MikaLog.i(TAG, "direct session closed: $reason")
+    }
+
+    /**
+     * Build the session: shell helper + accessibility + lazy background display +
+     * app-access guard, mirroring how a task assembles its phone port, then a
+     * phone-only dispatcher behind the standard action executor.
+     */
+    private suspend fun buildSession(): Session {
+        if (Build.VERSION.SDK_INT < Prerequisites.MIN_SDK) {
+            throw RemoteToolError("phone_unavailable: Android ${Prerequisites.MIN_SDK}+ is required for phone control.")
+        }
+        val phoneServices = PhoneServices.of(app)
+        val metrics = DisplayMetrics().also {
+            app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(it)
+        }
+        val pace = AppPacePlan(FeatureFlags.get(app).operatingPace(), FeatureFlags.get(app).appPaceOverrides())
+        val binding = phoneServices.sharedShell.acquire()
+        try {
+            val shell = withTimeoutOrNull(SHELL_WAIT_MS) { binding.shell.filterNotNull().first() }
+                ?: throw RemoteToolError(
+                    "phone_unavailable: the phone helper is not running. Ask the user to open Arif Mika and " +
+                        "finish phone-control setup (wireless debugging pairing), then retry direct_open."
+                )
+            val a11y = AccessibilityRepair.awaitService(
+                ScreenAccessibility.instance, phoneServices.recovery.accessibilityRepair.phase, A11Y_WAIT_MS,
+            ) ?: throw RemoteToolError(
+                "phone_unavailable: the accessibility service is not running. Ask the user to enable " +
+                    "Arif Mika in Android Accessibility settings, then retry direct_open."
+            )
+            val display = LazyAgentDisplay(metrics.widthPixels, metrics.heightPixels, sizeOf = { it.width to it.height }) {
+                withContext(Dispatchers.IO) {
+                    AgentDisplay(shell, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi,
+                        app.getSystemService(DisplayManager::class.java))
+                }
+            }
+            val androidScreen = AndroidScreen(
+                a11y, shell, display,
+                checkOtherTasks = true,
+                typing = { pkg -> pace.of(pkg).typing() },
+                appAccess = app.appAccess,
+            )
+            val lazyScreen = LazyPhoneScreen(
+                metrics.widthPixels, metrics.heightPixels,
+                listApps = { withContext(Dispatchers.IO) { launchableApps(app.packageManager, app.packageName) } },
+                appCopies = {
+                    phoneServices.hub.shell.value?.let { s ->
+                        withContext(Dispatchers.IO) {
+                            runCatching { AppCopyReader.read(s, launchableApps(app.packageManager, app.packageName)) }.getOrNull()
+                        }
+                    }.orEmpty()
+                },
+                canShareAudio = true, canShareImage = true, canShareVideo = true,
+                calendarBulkWriter = { events -> withContext(Dispatchers.IO) { CalendarBulkWriter.insert(app, events) } },
+                deviceKey = DeviceKeys(app)::press,
+            ) { androidScreen }
+            val accessedPhone = AppAccessScreenPort(
+                lazyScreen, app.appAccess,
+                packages = { androidScreen.accessPackages() },
+                protectedUi = { app.appAccess.sensitiveUi },
+                ownPackage = app.packageName,
+                windowToken = { ScreenAccessibility.windowGeneration() },
+            )
+            val spec = RunSpec(
+                RunId("direct-control"), "Direct Control session (external agent)", "direct-control",
+                provenance = RunProvenance(RunOrigin.Mcp, Attendance.Reachable),
+                capabilities = setOf(PHONE),
+            )
+            val dispatcher = toolDispatcher(
+                accessedPhone,
+                visionEnabled = false,
+                stableRefs = true, inlineScreen = true, adaptiveVision = false,
+                appPacing = { pace.appPacing() },
+                appTempo = { pace.of(it).tempo },
+                appCapped = { pace.capped(it) },
+                runSpec = spec,
+            )
+            // Always-ask approval: risky steps hit the confirmation gate and are blocked;
+            // nothing here can approve them from the MCP side.
+            val approval = app.approvalControl.start(alwaysAsk = true)
+            val executor = ActionExecutor(
+                dispatcher, OperationGuards(), approval.gate(),
+                gate = { /* no lock gate: background display only, main screen untouched */ },
+                recorder = ActionRecorder(RunSink.NONE),
+                offScreen = dispatcher.offScreenGuard(),
+                approvals = approval,
+                provenance = spec.provenance,
+                selfPackage = app.packageName,
+                autonomous = false,
+            )
+            return Session(executor, display, binding, System.currentTimeMillis())
+        } catch (e: Exception) {
+            runCatching { phoneServices.sharedShell.release() }
+            throw e
+        }
+    }
+
+    companion object {
+        private const val TAG = "DirectControl"
+        private const val SHELL_WAIT_MS = 20_000L
+        private const val A11Y_WAIT_MS = 15_000L
+        private const val IDLE_TIMEOUT_MS = 5 * 60_000L
+        private const val IDLE_CHECK_MS = 30_000L
+    }
+}

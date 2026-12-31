@@ -24,12 +24,18 @@ class PhoneTools(
     miniapps: MiniAppPort? = null,
     /** 装一个 .mikaapp（和导入页同一条路）；为 null 时没有 mika_miniapp_import。 */
     miniappInstall: (suspend (PackageContent) -> InstallResult)? = null,
+    /** Arif Mika Direct Control:外部 agent 直控手机的工具组;开关关着或没接时为 null,工具不出现。 */
+    direct: DirectPort? = null,
 ) {
     private val deviceTools = device?.let(::DeviceTools)
     private val callTools = calls?.let(::CallTools)
     private val miniAppTools = miniapps?.let { MiniAppTools(it, miniappInstall) }
 
-    val tools: List<RemoteTool> = deviceTools?.tools.orEmpty() + callTools?.tools.orEmpty() + miniAppTools?.tools.orEmpty()
+    /** Direct Control 工具组;MCP 入口经它拿到带截图图片的完整结果。 */
+    val directTools: DirectTools? = direct?.takeIf { it.enabled }?.let(::DirectTools)
+
+    val tools: List<RemoteTool> = deviceTools?.tools.orEmpty() + callTools?.tools.orEmpty() +
+        miniAppTools?.tools.orEmpty() + directTools?.tools.orEmpty()
 
     fun has(name: String) = tools.any { it.name == name }
 
@@ -39,6 +45,7 @@ class PhoneTools(
             deviceTools?.tools?.any { it.name == name } == true -> deviceTools.call(name, args)
             callTools?.tools?.any { it.name == name } == true -> callTools.call(name, args)
             miniAppTools?.tools?.any { it.name == name } == true -> miniAppTools.call(name, args)
+            directTools?.has(name) == true -> directTools.call(name, args)
             else -> throw RemoteToolError("Unknown tool: $name")
         }
     }

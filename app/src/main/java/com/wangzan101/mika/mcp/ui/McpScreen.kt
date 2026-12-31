@@ -69,6 +69,7 @@ fun McpScreen(runtime: McpRuntime, onBack: () -> Unit, onOpenConversation: ((Str
     }
     val enabled by runtime.settings.enabled.collectAsState()
     val usbOn by runtime.usb.enabled.collectAsState()
+    val directOn by runtime.directSettings.enabled.collectAsState()
     val relayConfig by runtime.relaySettings.config.collectAsState()
     val relayState by runtime.relayState.collectAsState()
     val tailscaleConfig by runtime.tailscaleSettings.config.collectAsState()
@@ -120,7 +121,7 @@ fun McpScreen(runtime: McpRuntime, onBack: () -> Unit, onOpenConversation: ((Str
         tailscaleMode = tailscaleMode, tailscaleOn = tailscaleConfig.on, tailscale = tailscaleState,
         relayPaired = relayConfig.paired, relayEnabled = relayConfig.enabled, relayState = relayState,
         publicBase = publicBase, clients = clients, tokenClients = tokenClients, code = code, conversations = conversations.size,
-        conversationList = conversations, selected = selected)
+        conversationList = conversations, selected = selected, direct = directOn)
     // 「在对话里发给它」那段说明一次给全:令牌反正要给它,不让它连到一半再回头要。
     // 远程就绪时写明就连这台的公网地址(电脑上插着别的手机也不走数据线);没开远程时令牌给 Wi-Fi / 私有 VPN 用
     val t = token
@@ -135,7 +136,7 @@ fun McpScreen(runtime: McpRuntime, onBack: () -> Unit, onOpenConversation: ((Str
         startTailscale = { openLogin = true; change { runtime.setTailscaleEnabled(true) } },
         cancelTailscale = { openLogin = false; change { runtime.setTailscaleEnabled(false) } },
         logoutTailscale = { change { runtime.logoutTailscale() }; stack = listOf(ConnectPage.Home.name) },
-        usb = runtime::setUsbEnabled, wifi = runtime::setEnabled, fixPort = { editingPort = true },
+        usb = runtime::setUsbEnabled, wifi = runtime::setEnabled, direct = runtime::setDirectEnabled, fixPort = { editingPort = true },
         copyConfig = { ui.configUrl?.let { url -> copy(context, McpRuntime.clientConfig(url, token)); issue(TokenClients.FROM_CONFIG) } },
         issue = ::issue,
         newCode = runtime.oauth::newCode,

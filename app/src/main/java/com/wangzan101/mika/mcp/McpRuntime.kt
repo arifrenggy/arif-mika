@@ -73,6 +73,16 @@ class McpRuntime(
     val tokenClients = com.wangzan101.mika.core.remote.TokenClients(
         load = { File(context.filesDir, TOKEN_CLIENTS_FILE).takeIf { it.isFile }?.readText() },
         save = { text -> com.wangzan101.mika.core.workspace.AtomicFiles.write(File(context.filesDir, TOKEN_CLIENTS_FILE), text.toByteArray(), durable = false) })
+    /** Arif Mika Direct Control:开关(默认关)与直控会话;开着时 MCP 多出 direct_*/phone_* 工具。 */
+    val directSettings = com.wangzan101.mika.settings.DirectControlSettings(File(context.filesDir, "settings"))
+    val directControl = com.wangzan101.mika.direct.DirectControlManager(context, directSettings)
+
+    /** Direct Control 开关:关掉时立刻结束正在进行的直控会话。 */
+    fun setDirectEnabled(on: Boolean) {
+        directSettings.setEnabled(on)
+        if (!on) directControl.shutdown()
+    }
+
     private val endpoints = RemoteEndpoints(tasks, BuildConfig.VERSION_NAME, device = device.access, history = history, records = records, calls = calls, companion = companion,
         log = taskLog, tokenClients = tokenClients,
         access = {
@@ -88,6 +98,8 @@ class McpRuntime(
         miniappInstall = { content ->
             com.wangzan101.mika.miniapp.MiniAppTransfer.install(context, content, com.wangzan101.mika.core.miniapp.AppOrigin.Imported)
         },
+        // Arif Mika Direct Control:开关关着时不给端口,直控工具不出现
+        direct = { directControl.takeIf { directSettings.enabled.value } },
         protocol = McpEndpoint,
         // 别的 AI 交来的话进对话的前台(和在 Mika 里打字同一条路);电脑交来的文件用任务接口那份分块上传
         desk = com.wangzan101.mika.frontdesk.ExternalDeskEntry(context.applicationContext as com.wangzan101.mika.MikaApp, tasks.fileAccess?.uploads))

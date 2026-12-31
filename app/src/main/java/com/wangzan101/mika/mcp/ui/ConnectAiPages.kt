@@ -112,6 +112,8 @@ internal data class ConnectAiUi(
     val selected: String? = null,
     /** 「发一段话」复制的那段说明。 */
     val prompt: String = "",
+    /** Arif Mika Direct Control 开关:开着时外部 agent 能经 MCP 直控后台屏。 */
+    val direct: Boolean = false,
 ) {
     /** 已接入的 AI:经授权码的和凭令牌的放一起,最近用过的在前。 */
     val ais: List<ConnectedAi> get() = (clients.map {
@@ -205,6 +207,7 @@ internal class ConnectActions(
     val logoutTailscale: () -> Unit = {},
     val usb: (Boolean) -> Unit = {},
     val wifi: (Boolean) -> Unit = {},
+    val direct: (Boolean) -> Unit = {},
     val fixPort: () -> Unit = {},
     val copyConfig: () -> Unit = {},
     /** 刚把带令牌的东西复制出去了:把那个令牌记下来([TokenClients] 的来源),换一个新的备着。 */
@@ -647,6 +650,8 @@ internal fun ColumnScope.ConnectOther(ui: ConnectAiUi, a: ConnectActions) {
             onClick = { a.usb(!ui.usb) }) { MikaSwitch(ui.usb, a.usb, Modifier.testTag("mcp-usb")) }
         ListRow(MikaIcons.Wifi, stringResource(R.string.mcp_network_title), stringResource(R.string.mcp_wifi_sub),
             onClick = { a.wifi(!ui.wifi) }) { MikaSwitch(ui.wifi, a.wifi, Modifier.testTag("mcp-enabled")) }
+        ListRow(MikaIcons.Terminal, stringResource(R.string.direct_control_title), stringResource(R.string.direct_control_sub),
+            onClick = { a.direct(!ui.direct) }) { MikaSwitch(ui.direct, a.direct, Modifier.testTag("direct-control")) }
         (ui.server as? McpServerState.Failed)?.takeIf { ui.local }?.let { f ->
             ListRow(MikaIcons.Exclaim, stringResource(R.string.mcp_failed, f.message), tone = TileTone.Bad) {
                 Pill(stringResource(R.string.mcp_change_port), a.fixPort)

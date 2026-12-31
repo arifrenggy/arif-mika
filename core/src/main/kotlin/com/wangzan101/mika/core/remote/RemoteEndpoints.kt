@@ -48,6 +48,8 @@ class RemoteEndpoints(
     /** 凭访问令牌连进来的 AI 记在这(让 AI 用 Mika 页列出来);为 null 时不记。 */
     private val tokenClients: TokenClients? = null,
     private val access: () -> OriginCapabilitySet = { OriginAccessPolicy.DEFAULTS.getValue(AccessOrigin.ExternalMcp) },
+    /** Arif Mika Direct Control:每次请求现取,开关关着时给 null,direct_*/phone_* 工具就都不出现。 */
+    private val direct: () -> DirectPort? = { null },
 ) {
     private val companionApi = companion?.let(::CompanionApi)
     private val clients = LinkedHashMap<String, Long>()
@@ -67,7 +69,8 @@ class RemoteEndpoints(
         }
         val service = RemoteTaskService(scopedTasks.restrictedBy(grants), records = records?.scope(owner))
         // 亮屏/通话/小应用:MCP 工具和 HTTP 接口用同一份
-        val phone = PhoneTools(device.takeIf { controlled }, calls.takeIf { controlled }, miniapps(), miniappInstall)
+        val phone = PhoneTools(device.takeIf { controlled }, calls.takeIf { controlled }, miniapps(), miniappInstall,
+            direct = if (controlled) direct() else null)
         if (protocol != null && req.path == protocol.path) return protocol.handle(req, service, phone, desk?.restrictedBy(grants), serverVersion) { seen(req, it) }
         if (req.path == RemoteTaskApi.ROOT || req.path.startsWith("${RemoteTaskApi.ROOT}/")) {
             seen(req, req.header("x-mika-client")?.takeWhole(64))

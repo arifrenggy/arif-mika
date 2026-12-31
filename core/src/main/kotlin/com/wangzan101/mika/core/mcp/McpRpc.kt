@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
@@ -280,7 +281,13 @@ object McpEndpoint : ProtocolEndpoint {
         req: HttpRequest, service: RemoteTaskService, phone: PhoneTools, desk: ExternalDesk?, serverVersion: String, onClient: (String?) -> Unit,
     ): HttpResponse {
         val connection = req.connection
-        val tools: McpTools = desk?.let { McpDeskTools(it, req.accessClient, req.watch, req.grantKey) { names[connection] } } ?: NoTools
+        val deskTools: McpTools? = desk?.let { McpDeskTools(it, req.accessClient, req.watch, req.grantKey) { names[connection] } }
+        // Arif Mika Direct Control:开关开着时,直控工具和 desk 工具并列出现(没有 desk 时只有直控)
+        val directTools = phone.directTools?.let { McpDirectTools(it) }
+        val tools: McpTools = when {
+            deskTools != null && directTools != null -> CombinedMcpTools(deskTools, directTools)
+            else -> deskTools ?: directTools ?: NoTools
+        }
         return McpRpc(tools, serverVersion) { _, name ->
             if (name != null) {
                 names[connection] = name
@@ -289,6 +296,53 @@ object McpEndpoint : ProtocolEndpoint {
             onClient(name)
         }.handle(req)
     }
+}
+
+/**
+ * Arif Mika Direct Control 的 MCP 工具:direct_open/close/status 加上桥接过来的内部 phone_* 工具。
+ * 定义直接用 [com.wangzan101.mika.core.remote.DirectTools] 的同一份(名字、说明、schema 原样),
+ * 结果里的截图作为 MCP image content 一起回去。
+ */
+private class McpDirectTools(private val direct: com.wangzan101.mika.core.remote.DirectTools) : McpTools {
+    override val instructions: String =
+        "Direct Control is enabled on this phone: you can drive its background display yourself with the " +
+            "direct_* session tools and the phone_* tools, without Mika's internal model. Call direct_open first, " +
+            "read the screen with phone_observe (structured elements with @e refs), act with phone_tap / phone_run / " +
+            "phone_gesture, verify with phone_observe or phone_screenshot, and direct_close when done. " +
+            "The user's main screen stays free. Risky steps (payment, sending, calls, uninstall) are blocked by " +
+            "the phone's confirmation gate and cannot be approved from here."
+
+    override fun definitions(): JsonArray = buildJsonArray {
+        direct.tools.forEach { tool ->
+            add(buildJsonObject {
+                put("name", tool.name)
+                put("description", tool.description)
+                put("inputSchema", tool.schema)
+                putJsonObject("annotations") {
+                    put("readOnlyHint", tool.readOnly)
+                    if (!tool.readOnly) put("destructiveHint", false)
+                    put("openWorldHint", true)
+                }
+            })
+        }
+    }
+
+    override fun has(name: String) = direct.has(name)
+
+    override suspend fun call(name: String, args: JsonObject, client: String?): McpToolOutput {
+        val result = direct.callDirect(name, args)
+        val image = result.imagePng?.let { "image/png" to Base64.getEncoder().encodeToString(it) }
+        return McpToolOutput(result.structured, image = image)
+    }
+}
+
+/** 两组 MCP 工具并列:定义拼在一起,调用按名字分发。 */
+private class CombinedMcpTools(private val first: McpTools, private val second: McpTools) : McpTools {
+    override val instructions: String = first.instructions + "\n\n" + second.instructions
+    override fun definitions(): JsonArray = JsonArray(first.definitions() + second.definitions())
+    override fun has(name: String) = first.has(name) || second.has(name)
+    override suspend fun call(name: String, args: JsonObject, client: String?): McpToolOutput =
+        if (second.has(name)) second.call(name, args, client) else first.call(name, args, client)
 }
 
 /** 手机没接前台时:协议照常应答,没有工具。 */
