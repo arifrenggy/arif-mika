@@ -534,6 +534,22 @@ fun ChatScreen(
                         }
                     }
                 }
+                // Renggy Flex Direct Chat: no provider, Direct Control on.
+                val directOn by vm.directEnabled.collectAsState()
+                if (directOn && com.wangzan101.mika.settings.Problem.NoModel in check.problems) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        GlassSurface(haze = haze, modifier = Modifier.testTag("chat-direct-pill")) {
+                            Text(
+                                stringResource(R.string.direct_chat_mode),
+                                style = MikaType.Hint, color = c.ink2, maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
                 if (currentProject != null) {
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 4.dp),

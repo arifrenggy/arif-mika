@@ -320,6 +320,15 @@ class MikaApp : Application(), WebOwner, SandboxOwner, TaskEnvironment.Owner, Ph
     /** 对话记录:整个进程一份,任务服务、聊天界面、结果卡片的按钮共用。 */
     val conversations: ConversationStore by lazy { ConversationStore(this) }
 
+    /** Renggy Flex Direct Control switch + Direct Chat inbox: one process-wide instance,
+     *  shared by the chat UI and the MCP runtime so their state never diverges. */
+    val directSettings: com.wangzan101.mika.settings.DirectControlSettings by lazy {
+        com.wangzan101.mika.settings.DirectControlSettings(java.io.File(filesDir, "settings"))
+    }
+    val directInbox: com.wangzan101.mika.direct.DirectChatStore by lazy {
+        com.wangzan101.mika.direct.DirectChatStore.get(this)
+    }
+
     /**
      * 电话里还没回的请示:问题写进所属会话,主人在会话里或通知里回,先到的算数。
      * 写会话放在一条单独的 IO 线上,问题和回答按先后落盘。

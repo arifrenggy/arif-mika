@@ -185,7 +185,10 @@ class ChatViewModel(
     internal val mainModels: MainModelCatalog? = null,
     /** 聊天走前台:打的字交给这条会话的前台,派出的任务挂成卡片;没给时(只在测试里)照旧直接开任务。 */
     desk: DeskChatDeps? = null,
+    /** Renggy Flex Direct Chat: no provider + Direct Control on = chat goes to Muse. */
+    internal val directChat: DirectChatDeps? = null,
 ) {
+    internal val directEnabled: StateFlow<Boolean> = directChat?.enabled ?: MutableStateFlow(false)
     internal val session = ChatSession(this)
     internal val live = ChatLiveFollow(this, session)
     internal val chats = ChatConversationOps(this, session)
@@ -567,6 +570,15 @@ class ChatViewModel(
     fun stopAll() {
         if (ui.value.composer == ComposerMode.Busy) cancel()
         desking?.stopAll()
+        // Direct Chat: cancel pending messages still waiting for the external agent.
+        val convId = ui.value.conversationId
+        if (convId != null && directChat != null) {
+            scope.launch(io) {
+                store.turns(convId)
+                    .filter { it.runId?.startsWith(DirectChatDeps.RUN_PREFIX) == true && it.outcome.isEmpty() && it.note == null }
+                    .forEach { t -> t.runId?.let { runId -> store.updateTurn(convId, runId) { it.copy(note = "Dibatalkan") } } }
+            }
+        }
     }
 
     /** 停下前台派出的一件。 */

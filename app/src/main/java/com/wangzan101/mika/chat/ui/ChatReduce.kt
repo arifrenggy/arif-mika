@@ -157,7 +157,13 @@ internal object ChatReduce {
     internal fun fromTurn(t: Turn): Exchange {
         // 前台写的一轮(聊天、通话里前台回的话,和它的汇报):画成前台的一行,派出的任务各画一张卡片
         if (DeskTurn.isDesk(t)) {
-            val status = DeskTurn.failure(t)?.let { ExchangeStatus.Failed(it) } ?: ExchangeStatus.Done(t.outcome, null)
+            // Renggy Flex Direct Chat turn still waiting for the external agent.
+            val directWaiting = t.runId?.startsWith(DirectChatDeps.RUN_PREFIX) == true &&
+                t.outcome.isEmpty() && t.note == null
+            val status = when {
+                directWaiting -> ExchangeStatus.Working
+                else -> DeskTurn.failure(t)?.let { ExchangeStatus.Failed(it) } ?: ExchangeStatus.Done(t.outcome, null)
+            }
             return Exchange(t.userText, emptyList(), status, live = false, runId = t.runId, deskReply = t.outcome, deskTasks = t.deskTasks,
                 callId = t.callId, atMs = t.atMs, miniapps = t.miniapps, photos = t.photos, videos = t.videos, audios = t.audios,
                 edited = t.edited, editHistory = t.editHistory, via = t.via)

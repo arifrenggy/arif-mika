@@ -17,19 +17,29 @@ class DirectToolsTest {
     private class FakePort(override val enabled: Boolean = true) : DirectPort {
         var opened = false
         val calls = mutableListOf<String>()
-        override suspend fun open(): JsonObject { opened = true; return buildJsonObject { put("ok", true) } }
+        var mode = "background"
+        override suspend fun open(mode: String): JsonObject {
+            opened = true; this.mode = mode
+            return buildJsonObject { put("ok", true); put("mode", mode) }
+        }
         override suspend fun close(): JsonObject { opened = false; return buildJsonObject { put("ok", true) } }
         override fun status(): JsonObject = buildJsonObject { put("ok", true); put("session_open", opened) }
         override suspend fun callTool(name: String, args: JsonObject): DirectResult {
             calls += name
-            return DirectResult(buildJsonObject { put("ok", true); put("tool", name) }, byteArrayOf(1, 2, 3))
+            val ok = args["fail"] == null
+            return DirectResult(buildJsonObject { put("ok", ok); put("tool", name) }, byteArrayOf(1, 2, 3))
         }
+        override suspend fun inbox(args: JsonObject): JsonObject =
+            buildJsonObject { put("ok", true); put("pending", 1) }
+        override suspend fun reply(args: JsonObject): JsonObject =
+            buildJsonObject { put("ok", true); put("id", args["id"] ?: JsonPrimitive("")) }
     }
 
     @Test fun exposesSessionAndAllowlistedPhoneToolsOnly() {
         val tools = DirectTools(FakePort())
         val names = tools.tools.map { it.name }
-        assertTrue(names.containsAll(listOf("direct_open", "direct_close", "direct_status")))
+        assertTrue(names.containsAll(listOf("direct_open", "direct_close", "direct_status",
+            "direct_batch", "direct_inbox", "direct_reply")))
         assertTrue(names.containsAll(listOf("phone_observe", "phone_launch_app", "phone_run", "phone_tap", "phone_screenshot")))
         // Brain-role, vision-model and root tools stay out.
         for (banned in listOf("do_each", "spawn_agent", "ask_user", "hand_to_user", "end_not_done",
@@ -65,5 +75,19 @@ class DirectToolsTest {
         } catch (expected: RemoteToolError) {
             // expected
         }
+    }
+
+    @Test fun batchRunsStepsAndStopsOnError() = runTest {
+        val port = FakePort()
+        val tools = DirectTools(port)
+        val args = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"steps":[{"tool":"phone_observe"},{"tool":"phone_tap","arguments":{"fail":true}},{"tool":"phone_back"}]}"""
+        ) as JsonObject
+        val result = tools.callDirect("direct_batch", args)
+        assertEquals(JsonPrimitive(false), result.structured["ok"])
+        assertEquals(JsonPrimitive(2), result.structured["steps_run"])
+        assertEquals(listOf("phone_observe", "phone_tap"), port.calls)
+        val inbox = tools.call("direct_inbox", JsonObject(emptyMap()))
+        assertEquals(JsonPrimitive(1), inbox["pending"])
     }
 }

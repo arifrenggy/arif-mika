@@ -1,6 +1,6 @@
-name: Arif Mika APK
+name: Renggy Flex APK
 
-# Build APK Arif Mika (fork) dan upload sebagai artifact.
+# Build APK Renggy Flex (fork) dan upload sebagai artifact.
 # Signing memakai keystore fork dari Actions secret (tidak ada di repo).
 on:
   workflow_dispatch:
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   apk:
-    name: Build and upload Arif Mika
+    name: Build and upload Renggy Flex
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -67,7 +67,7 @@ jobs:
           ls -la "$src_dir"
           for abi in arm64-v8a universal; do
             unsigned="$src_dir/app-${abi}-release-unsigned.apk"
-            signed="dist/${abi}/ArifMika-${abi}-${GITHUB_SHA::7}.apk"
+            signed="dist/${abi}/RenggyFlex-${abi}-${GITHUB_SHA::7}.apk"
             "$apksigner" sign --ks "$ks" --ks-type PKCS12 \
               --ks-pass env:KEYSTORE_PASSWORD \
               --ks-key-alias arif-mika --key-pass env:KEYSTORE_PASSWORD \
@@ -81,23 +81,23 @@ jobs:
           done
           ls -lh dist/arm64-v8a dist/universal
           {
-            printf '%s\n' '## Arif Mika APK'
-            printf '%s\n' 'Untuk HP Arif (Redmi 12C): download artifact Arif-Mika-arm64-v8a saja, unzip, install APK di dalamnya.'
+            printf '%s\n' '## Renggy Flex APK'
+            printf '%s\n' 'Untuk HP Arif (Redmi 12C): download artifact Renggy-Flex-arm64-v8a saja, unzip, install APK di dalamnya.'
             printf '%s\n' 'Artifact universal hanya cadangan untuk perangkat lain, tidak perlu didownload.'
             printf '%s\n' 'Package: com.arifrenggy.mika. Install berdampingan dengan Mika upstream.'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload Arif Mika APK (arm64-v8a saja)
+      - name: Upload Renggy Flex APK (arm64-v8a saja)
         uses: actions/upload-artifact@v7
         with:
-          name: Arif-Mika-arm64-v8a-${{ github.sha }}
+          name: Renggy-Flex-arm64-v8a-${{ github.sha }}
           path: dist/arm64-v8a/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
-      - name: Upload Arif Mika APK (universal, cadangan)
+      - name: Upload Renggy Flex APK (universal, cadangan)
         uses: actions/upload-artifact@v7
         with:
-          name: Arif-Mika-universal-${{ github.sha }}
+          name: Renggy-Flex-universal-${{ github.sha }}
           path: dist/universal/
           if-no-files-found: error
           retention-days: 30
@@ -106,7 +106,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Arif-Mika-build-log-${{ github.sha }}
+          name: Renggy-Flex-build-log-${{ github.sha }}
           path: build.log
           if-no-files-found: ignore
           retention-days: 14

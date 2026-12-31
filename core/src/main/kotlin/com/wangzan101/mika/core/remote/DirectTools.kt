@@ -3,9 +3,13 @@ package com.wangzan101.mika.core.remote
 import com.wangzan101.mika.core.cap.phone.PhoneGroup
 import com.wangzan101.mika.core.tool.Risk
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
@@ -32,8 +36,12 @@ interface DirectPort {
     /** The user-facing Direct Control switch. When off, no direct tools are listed. */
     val enabled: Boolean
 
-    /** Open (or reuse) the direct session: seat + background display + dispatcher. */
-    suspend fun open(): JsonObject
+    /**
+     * Open (or reuse) the direct session: seat + display + dispatcher.
+     * [mode] is "background" (virtual display, default) or "main" (the user's own
+     * screen, driven live like Reflex; only on explicit request).
+     */
+    suspend fun open(mode: String = "background"): JsonObject
 
     /** Close the session and release the seat/display. Safe when already closed. */
     suspend fun close(): JsonObject
@@ -43,6 +51,16 @@ interface DirectPort {
 
     /** Run one allowlisted internal phone tool by name with JSON arguments. */
     suspend fun callTool(name: String, args: JsonObject): DirectResult
+
+    /**
+     * Direct Chat / Muse provider inbox: requests the user (or an app feature that
+     * would normally call a model) left for the external agent. [args] may carry
+     * "limit" and "kind". Reading does not consume; answering does.
+     */
+    suspend fun inbox(args: JsonObject): JsonObject
+
+    /** Answer one inbox request by "id" with "text"; the reply shows in the app chat. */
+    suspend fun reply(args: JsonObject): JsonObject
 }
 
 class DirectTools(private val port: DirectPort) {
@@ -53,11 +71,65 @@ class DirectTools(private val port: DirectPort) {
 
     /** Full result including a screenshot image, for the MCP endpoint. */
     suspend fun callDirect(name: String, args: JsonObject): DirectResult = when (name) {
-        OPEN -> DirectResult(port.open())
+        OPEN -> DirectResult(port.open(args["mode"]?.jsonPrimitive?.contentOrNull ?: "background"))
         CLOSE -> DirectResult(port.close())
         STATUS -> DirectResult(port.status())
+        BATCH -> batch(args)
+        INBOX -> DirectResult(port.inbox(args))
+        REPLY -> DirectResult(port.reply(args))
         in ALLOWLIST -> port.callTool(name, args)
         else -> throw RemoteToolError("Unknown tool: $name")
+    }
+
+    /**
+     * Run a predictable sequence of allowlisted phone tools in one MCP call, on-device,
+     * through the exact same dispatcher/safety gate as single calls. Stops at the first
+     * failed/refused step unless stop_on_error is false. Returns per-step results; the
+     * last screenshot (if any step produced one) rides along as image content.
+     */
+    private suspend fun batch(args: JsonObject): DirectResult {
+        val steps = (args["steps"] as? JsonArray)?.take(MAX_BATCH_STEPS)
+            ?: throw RemoteToolError("direct_batch needs a \"steps\" array of {tool, arguments}.")
+        if (steps.isEmpty()) throw RemoteToolError("direct_batch steps is empty.")
+        val stopOnError = args["stop_on_error"]?.jsonPrimitive?.booleanOrNull ?: true
+        val results = mutableListOf<JsonObject>()
+        var image: ByteArray? = null
+        var failedAt = -1
+        for ((index, element) in steps.withIndex()) {
+            val step = element as? JsonObject
+            val tool = step?.get("tool")?.jsonPrimitive?.contentOrNull
+            val toolArgs = step?.get("arguments") as? JsonObject ?: JsonObject(emptyMap())
+            if (tool == null || tool !in ALLOWLIST) {
+                results += buildJsonObject {
+                    put("step", index); put("tool", tool ?: ""); put("ok", false)
+                    put("error", "tool_not_allowed_in_batch")
+                }
+                failedAt = index
+                if (stopOnError) break else continue
+            }
+            val result = runCatching { port.callTool(tool, toolArgs) }
+            result.onSuccess { if (it.imagePng != null) image = it.imagePng }
+            val structured = result.getOrElse {
+                buildJsonObject { put("ok", false); put("error", it.message ?: "step_failed") }
+            }
+            results += buildJsonObject {
+                put("step", index); put("tool", tool)
+                structured.forEach { (k, v) -> put(k, v) }
+            }
+            val ok = structured["ok"]?.jsonPrimitive?.booleanOrNull
+            val refused = structured["executed"]?.jsonPrimitive?.booleanOrNull == false
+            if (result.isFailure || ok == false || refused) {
+                failedAt = index
+                if (stopOnError) break
+            }
+        }
+        return DirectResult(buildJsonObject {
+            put("ok", failedAt < 0)
+            put("steps_run", results.size)
+            put("steps_total", steps.size)
+            if (failedAt >= 0) put("failed_step", failedAt)
+            put("results", JsonArray(results))
+        }, image)
     }
 
     /** Structured-only result, for the HTTP API sharing [PhoneTools]. */
@@ -67,6 +139,10 @@ class DirectTools(private val port: DirectPort) {
         const val OPEN = "direct_open"
         const val CLOSE = "direct_close"
         const val STATUS = "direct_status"
+        const val BATCH = "direct_batch"
+        const val INBOX = "direct_inbox"
+        const val REPLY = "direct_reply"
+        const val MAX_BATCH_STEPS = 30
 
         /** Phase-2 allowlist: core phone control on the background display. */
         val ALLOWLIST: Set<String> = setOf(
@@ -89,23 +165,83 @@ class DirectTools(private val port: DirectPort) {
             put("required", buildJsonArray {}); put("additionalProperties", false)
         }
 
+        private fun schema(properties: JsonObject, required: List<String> = emptyList()) = buildJsonObject {
+            put("type", "object"); put("properties", properties)
+            put("required", buildJsonArray { required.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put("additionalProperties", false)
+        }
+
         private val sessionTools = listOf(
             RemoteTool(
                 OPEN,
-                "Open a Direct Control session on the phone's background display and take the phone seat. " +
-                    "Call this before phone_* tools; the user's main screen stays free. Fails while a Mika agent " +
-                    "task is using the phone display. The session closes itself after a few idle minutes.",
-                emptySchema, false,
+                "Open a Direct Control session and take the phone seat. mode=background (default) works on a " +
+                    "virtual display while the user's main screen stays free. mode=main drives the user's own " +
+                    "screen live, like Reflex, for guided help the user watches; only open it when the user " +
+                    "asked for that, and stop as soon as the user touches the screen. Call this before phone_* " +
+                    "tools. Fails while a Mika agent task is using the phone display. The session closes " +
+                    "itself after a few idle minutes.",
+                schema(buildJsonObject {
+                    put("mode", buildJsonObject {
+                        put("type", "string"); put("enum", buildJsonArray {
+                            add(kotlinx.serialization.json.JsonPrimitive("background"))
+                            add(kotlinx.serialization.json.JsonPrimitive("main"))
+                        })
+                        put("description", "background (default) or main screen")
+                    })
+                }), false,
             ),
             RemoteTool(
                 CLOSE,
-                "Close the Direct Control session and release the background display and phone seat.",
+                "Close the Direct Control session and release the display and phone seat.",
                 emptySchema, false,
             ),
             RemoteTool(
                 STATUS,
-                "Report whether Direct Control is enabled on the phone and whether a session is open.",
+                "Report whether Direct Control is enabled on the phone, whether a session is open, and its mode.",
                 emptySchema, true,
+            ),
+            RemoteTool(
+                BATCH,
+                "Run a predictable sequence of phone_* Direct tools in one call, on-device, through the same " +
+                    "safety gates as single calls (risky steps still need on-phone confirmation). Use the fast " +
+                    "method: one phone_observe, one direct_batch, one verification. Returns per-step results " +
+                    "and stops at the first failed or refused step unless stop_on_error is false.",
+                schema(buildJsonObject {
+                    put("steps", buildJsonObject {
+                        put("type", "array"); put("maxItems", MAX_BATCH_STEPS)
+                        put("items", buildJsonObject {
+                            put("type", "object")
+                            put("properties", buildJsonObject {
+                                put("tool", buildJsonObject { put("type", "string") })
+                                put("arguments", buildJsonObject { put("type", "object") })
+                            })
+                            put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("tool")) })
+                            put("additionalProperties", false)
+                        })
+                    })
+                    put("stop_on_error", buildJsonObject { put("type", "boolean") })
+                }, listOf("steps")), false,
+            ),
+            RemoteTool(
+                INBOX,
+                "Read pending Direct Chat / Muse provider requests: messages the user typed in the app chat " +
+                    "(kind=chat) and structured model requests from app features (kind=vision, media, agent, " +
+                    "transcribe, tts, summary, miniapp) that the external agent answers instead of an internal " +
+                    "model. Reading does not consume them; direct_reply answers one.",
+                schema(buildJsonObject {
+                    put("limit", buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 50) })
+                    put("kind", buildJsonObject { put("type", "string") })
+                    put("include_answered", buildJsonObject { put("type", "boolean") })
+                }), true,
+            ),
+            RemoteTool(
+                REPLY,
+                "Answer one direct_inbox request by id. For kind=chat the reply appears in the app conversation. " +
+                    "Use this after reading the inbox; never invent an id.",
+                schema(buildJsonObject {
+                    put("id", buildJsonObject { put("type", "string") })
+                    put("text", buildJsonObject { put("type", "string") })
+                }, listOf("id", "text")), false,
             ),
         )
 
