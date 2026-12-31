@@ -109,9 +109,10 @@ class DirectTools(private val port: DirectPort) {
             }
             val result = runCatching { port.callTool(tool, toolArgs) }
             result.onSuccess { if (it.imagePng != null) image = it.imagePng }
-            val structured = result.getOrElse {
-                buildJsonObject { put("ok", false); put("error", it.message ?: "step_failed") }
-            }
+            val structured: JsonObject = result.fold(
+                onSuccess = { it.structured },
+                onFailure = { buildJsonObject { put("ok", false); put("error", it.message ?: "step_failed") } },
+            )
             results += buildJsonObject {
                 put("step", index); put("tool", tool)
                 structured.forEach { (k, v) -> put(k, v) }
