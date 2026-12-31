@@ -16,7 +16,9 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.wangzan101.mika"
+        // Arif Mika fork: applicationId sendiri supaya bisa install berdampingan
+        // dengan Mika upstream. Namespace kode tetap com.wangzan101.mika.
+        applicationId = "com.arifrenggy.mika"
         minSdk = 29
         targetSdk = 35
         versionCode = 75
